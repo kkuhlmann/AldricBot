@@ -10,14 +10,21 @@ AldricBotAddon/       WoW addon (copy into Interface/AddOns/)
   AldricBotAddon.lua  Message capture, state export, command execution
 aldricbot/            Python package
   calendar.py         WotLK seasonal event schedule and season computation
-  chat_handler.py     Chat message handling — command parsing, Claude dispatch, memory updates
+  chat_handler.py     Chat message handling — command parsing, backend dispatch, memory updates
   config.py           Environment config and SavedVariables path
   events.py           Event dispatch system — logins, achievements, level-ups
   input_control.py    Keyboard simulation (pynput)
+  llm/                LLM backend abstraction — Claude and OpenAI-compatible backends
+    base.py           LLMBackend ABC and LLMResponse dataclass
+    claude_backend.py ClaudeBackend (wraps `claude -p` subprocess)
+    openai_backend.py OpenAIBackend (HTTP to any OpenAI-compatible server, e.g. LM Studio)
+    factory.py        get_backend() — builds the configured backend from CLI args
+    conversation_store.py  Per-guildmate messages[] persistence (openai backend)
   lua_io.py           Lua SavedVariables parser
   memory.py           Guildmate and server memory I/O
   persona.py          Persona loading, persona prompt rendering, emote/response accessors
   trade_handler.py    Hide-and-seek trade completion handler
+  web_search.py       DuckDuckGo + trafilatura helpers (used by openai backend tools)
 personas/             Character persona definitions
   aldric.yaml         Default persona — Aldric the paladin chronicler
   class_personalities.yaml  Class-specific speaking styles
@@ -32,11 +39,20 @@ persona_prompt.md.j2          Jinja2 template for persona prompt (rendered to pe
 Communication happens through a WoW SavedVariables file. Each cycle:
 1. `do_game_cycle()` sends `/reload` to WoW and reads fresh game state
 2. `EventDispatcher` dispatches messages/events to registered handlers
-3. Handlers invoke `claude -p` with `--system-prompt-file persona_prompt.md` for AI responses
+3. Handlers invoke the configured `LLMBackend` (Claude via `claude -p` or any OpenAI-compatible server such as LM Studio) for AI responses
 4. Responses are sent back to WoW via keyboard simulation
 5. Repeat from step 1
 
 Each reload cycle takes ~10 seconds.
+
+## LLM Backends
+
+The `LLMBackend` ABC in `aldricbot/llm/base.py` defines a single `invoke(prompt, conversation_key, allow_tools, timeout) -> LLMResponse` interface. Two implementations exist:
+
+- **`ClaudeBackend`** — shells out to `claude -p`, reusing the existing session-continuity mechanism (`--continue` and `--system-prompt-file`). `conversation_key` is ignored; Claude maintains continuity globally.
+- **`OpenAIBackend`** — talks to any OpenAI-compatible chat completions server (LM Studio is the default target; llama.cpp `llama-server`, vLLM, Ollama OpenAI mode also work). Uses native tool calling for web search and persists per-guildmate `messages[]` arrays so context survives across tool/search exchanges. Requests `response_format={"type": "json_object"}` so grammar-constrained sampling enforces parseable JSON output.
+
+Backend selection is made by `daemon.py` via `--backend claude|openai`. When the openai backend fails (transient/auth/parse error), the per-call site handles it directly via the existing pre-written response pools (LOGIN_GREETINGS, ACHIEVEMENT_REACTIONS, etc.) — no automatic Claude failover.
 
 ## Persona System
 
@@ -48,7 +64,7 @@ personas/aldric.yaml  ──┐
 persona_prompt.md.j2  ──────────┘
 ```
 
-`render_claude_md()` in `persona.py` combines them. The daemon calls this at startup when `--persona` is provided. The rendered file is passed to every `claude -p` invocation via `--system-prompt-file`.
+`render_claude_md()` in `persona.py` combines them. The daemon calls this at startup when `--persona` is provided. The rendered file is passed to every `claude -p` invocation via `--system-prompt-file`. For the openai backend, the same rendered text is sent inline as the system message on each `/v1/chat/completions` call.
 
 ## Game Loop
 

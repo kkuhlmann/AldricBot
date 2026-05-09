@@ -94,21 +94,6 @@ def send_reload() -> None:
     _keyboard.release(Key.enter)
 
 
-def tap_key(key: str) -> None:
-    """Tap a key once (press and release).
-
-    Args:
-        key: Single character key or 'space' for spacebar.
-    """
-    _activate_wow_window()
-    if key == "space":
-        _keyboard.press(Key.space)
-        _keyboard.release(Key.space)
-    else:
-        _keyboard.press(key)
-        _keyboard.release(key)
-
-
 def send_chat_command(text: str) -> None:
     """Type a slash command directly into WoW's chat box and send it.
 

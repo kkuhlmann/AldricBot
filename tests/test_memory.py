@@ -373,23 +373,6 @@ def test_daily_cap_opposite_direction_still_works():
     assert effective == -0.5  # net daily becomes 0.5
 
 
-# ── Nicknames ────────────────────────────────────────────────────
-
-
-def test_get_nickname_existing():
-    memory.save_guildmate("Fenwick", {"name": "Fenwick", "nickname": "the Scholar"})
-    assert memory.get_nickname("Fenwick") == "the Scholar"
-
-
-def test_get_nickname_missing():
-    memory.save_guildmate("Fenwick", {"name": "Fenwick"})
-    assert memory.get_nickname("Fenwick") is None
-
-
-def test_get_nickname_no_memory():
-    assert memory.get_nickname("Nobody") is None
-
-
 # ── Hide and Seek ────────────────────────────────────────────
 
 
@@ -490,15 +473,6 @@ def test_store_hint():
 
 def test_get_hints_empty():
     assert memory.get_hints() == []
-
-
-def test_get_current_reward_copper():
-    memory.save_hide_and_seek({"active": True, "finders": [], "reward_copper": 5000000, "current_reward_copper": 4000000})
-    assert memory.get_current_reward_copper() == 4000000
-
-
-def test_get_current_reward_copper_default():
-    assert memory.get_current_reward_copper() == 0
 
 
 def test_get_winner_stats():

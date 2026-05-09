@@ -11,6 +11,16 @@ import pytest
 from aldricbot import memory
 from aldricbot.chat_handler import THINKING_EMOTES, ChatHandler
 from aldricbot.events import EventContext
+from aldricbot.llm.claude_backend import ClaudeBackend
+
+
+def _backend(tmp_path):
+    return ClaudeBackend(
+        state_dir=tmp_path,
+        persona_prompt_path=None,
+        model="haiku",
+        session_ttl_hours=24,
+    )
 
 
 @pytest.fixture
@@ -348,14 +358,6 @@ def test_claude_normal_guild_flow(handler, make_msg, default_ctx, mock_send_chat
     assert gm["summary"] == "A curious warrior who asks about the Light."
 
 
-def test_claude_legacy_list_format(handler, make_msg, default_ctx, mock_send_chat, mock_claude):
-    mock_claude(stdout=json.dumps(["/g Legacy response."]))
-    msg = make_msg("guild", "Fenwick", "Hey Aldric, hello")
-    handler.handle(msg, default_ctx)
-    sent_texts = [str(c) for c in mock_send_chat.call_args_list]
-    assert any("Legacy response" in t for t in sent_texts)
-
-
 def test_claude_code_fenced_response(handler, make_msg, default_ctx, mock_send_chat, mock_claude):
     fenced = '```json\n{"commands": ["/g Fenced reply."], "memory": null}\n```'
     mock_claude(stdout=fenced)
@@ -607,16 +609,6 @@ def test_self_memory_absent_field_preserves_existing(handler, make_msg, default_
     assert sm["summary"] == "Existing self-memory."
 
 
-def test_legacy_list_format_no_self_memory_crash(handler, make_msg, default_ctx, mock_send_chat, mock_claude):
-    """Legacy list response format does not crash self-memory logic."""
-    memory.save_self_memory("Pre-existing.")
-    mock_claude(stdout=json.dumps(["/g Legacy response."]))
-    msg = make_msg("guild", "Fenwick", "Hey Aldric, hello")
-    handler.handle(msg, default_ctx)
-    sm = memory.load_self_memory()
-    assert sm["summary"] == "Pre-existing."
-
-
 # ── Thinking emote ─────────────────────────────────────────────
 
 
@@ -771,9 +763,9 @@ def test_nickname_shown_in_about_self(handler, make_msg, default_ctx, mock_send_
     assert any("I call you: the Scholar" in t for t in sent)
 
 
-def test_custom_character_name_in_prompt(handler, make_msg, mock_send_chat, mock_claude):
+def test_custom_character_name_in_prompt(handler, make_msg, mock_send_chat, mock_claude, tmp_path):
     """Custom character name appears in the Claude prompt instead of 'Aldric'."""
-    ctx = EventContext(auth_ok=True, admin_name=None, character_name="Theron")
+    ctx = EventContext(auth_ok=True, admin_name=None, character_name="Theron", backend=_backend(tmp_path))
     mock_claude(stdout=json.dumps({"commands": ["/g Aye."], "memory": None}))
     msg = make_msg("guild", "Fenwick", "Hey Theron, hello")
     handler.handle(msg, ctx)
@@ -842,14 +834,14 @@ def test_hide_and_seek_hints_no_claude(handler, make_msg, default_ctx, mock_send
     mock_claude.mock.assert_not_called()
 
 
-def test_hide_and_seek_hint_request_generates_hint(handler, make_msg, mock_send_chat, mock_claude):
+def test_hide_and_seek_hint_request_generates_hint(handler, make_msg, mock_send_chat, mock_claude, tmp_path):
     """Hint request triggers Claude and sends a guild message."""
     memory.save_hide_and_seek({
         "active": True, "finders": [], "reward_copper": 5000000, "current_reward_copper": 5000000,
         "hint_count": 0, "hints": [],
     })
-    mock_claude(stdout=json.dumps(["/g The earth here still mourns... 500g remains."]))
-    ctx = EventContext(auth_ok=True, admin_name=None, zone="Western Plaguelands", sub_zone="Andorhal")
+    mock_claude(stdout=json.dumps({"commands": ["/g The earth here still mourns... 500g remains."], "memory": None, "self_memory": None, "friendliness": 0}))
+    ctx = EventContext(auth_ok=True, admin_name=None, zone="Western Plaguelands", sub_zone="Andorhal", backend=_backend(tmp_path))
     msg = make_msg("guild", "Fenwick", "Hey Aldric, give me a hint")
     result = handler.handle(msg, ctx)
     assert result == "ok"
@@ -987,7 +979,7 @@ def test_admin_stop_hide_and_seek_not_active(handler, make_msg, mock_send_chat):
     assert any("no hunt" in t.lower() for t in sent)
 
 
-def test_hide_and_seek_hint_strips_json_array_suffix(handler, make_msg, mock_send_chat, mock_claude):
+def test_hide_and_seek_hint_strips_json_array_suffix(handler, make_msg, mock_send_chat, mock_claude, tmp_path):
     """Raw text fallback strips trailing '"]' from greedy regex match."""
     memory.save_hide_and_seek({
         "active": True, "finders": [], "reward_copper": 5000000, "current_reward_copper": 5000000,
@@ -996,7 +988,7 @@ def test_hide_and_seek_hint_strips_json_array_suffix(handler, make_msg, mock_sen
     # Simulate Claude returning JSON array with trailing Sources that break parsing
     raw_output = '["/g The bones of a dragon watch over this place..."]\n\nSources:\n[1] some-url'
     mock_claude(stdout=raw_output)
-    ctx = EventContext(auth_ok=True, admin_name=None, zone="Dragonblight", sub_zone="Dragon's Fall")
+    ctx = EventContext(auth_ok=True, admin_name=None, zone="Dragonblight", sub_zone="Dragon's Fall", backend=_backend(tmp_path))
     msg = make_msg("guild", "Fenwick", "Hey Aldric, give me a hint")
     handler.handle(msg, ctx)
     sent = [str(c) for c in mock_send_chat.call_args_list]
@@ -1006,11 +998,11 @@ def test_hide_and_seek_hint_strips_json_array_suffix(handler, make_msg, mock_sen
             assert '"]' not in t
 
 
-def test_sender_zone_in_prompt_during_hide_and_seek(handler, make_msg, mock_send_chat, mock_claude):
+def test_sender_zone_in_prompt_during_hide_and_seek(handler, make_msg, mock_send_chat, mock_claude, tmp_path):
     """Sender's location should still appear in the prompt even when hide-and-seek is active."""
     memory.save_hide_and_seek({"active": True, "finders": [], "reward_copper": 5000000, "current_reward_copper": 5000000})
     mock_claude(stdout=json.dumps({"commands": ["/g Aye."], "memory": None}))
-    ctx = EventContext(auth_ok=True, admin_name=None, zone="Elwynn Forest", sub_zone="Goldshire")
+    ctx = EventContext(auth_ok=True, admin_name=None, zone="Elwynn Forest", sub_zone="Goldshire", backend=_backend(tmp_path))
     msg = make_msg("guild", "Fenwick", "Hey Aldric, where are you?", senderZone="Stormwind City")
     handler.handle(msg, ctx)
     prompt = mock_claude.mock.call_args[0][0][-1]

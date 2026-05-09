@@ -227,14 +227,6 @@ def get_relationship_tier(name: str) -> tuple[str, int, str]:
     return "stranger", 0, "You have not met this person before."
 
 
-def get_nickname(name: str) -> str | None:
-    """Get a guildmate's nickname, or None if not set."""
-    data = load_guildmate(name)
-    if data:
-        return data.get("nickname")
-    return None
-
-
 def update_guildmate_metadata(name: str, msg: dict) -> dict:
     """Update a guildmate's metadata from addon message data.
 
@@ -433,12 +425,6 @@ def store_hint(hint_text: str) -> None:
     data = load_hide_and_seek()
     data.setdefault("hints", []).append(hint_text)
     save_hide_and_seek(data)
-
-
-def get_current_reward_copper() -> int:
-    """Return the current (possibly decayed) reward in copper."""
-    data = load_hide_and_seek()
-    return data.get("current_reward_copper", data.get("reward_copper", 0))
 
 
 def get_hints() -> list[str]:

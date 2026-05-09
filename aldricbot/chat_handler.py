@@ -15,10 +15,7 @@ from aldricbot.events import (
     CooldownTracker,
     EventContext,
     EventHandler,
-    _is_auth_error,
     _log,
-    _parse_json_response,
-    _run_claude,
     _send_commands,
     _send_guild_message,
     _send_response,
@@ -333,7 +330,7 @@ class ChatHandler(EventHandler):
 
         prompt = self._build_prompt(msg, context, ctx)
 
-        status, parsed_response = self._invoke_and_parse(prompt, ctx)
+        status, parsed_response = self._invoke_and_parse(prompt, ctx, conversation_key=sender)
         if status != "ok":
             if status == "transient_failure" and not _is_retry:
                 self._retry_queue.append((msg, 0))
@@ -481,45 +478,39 @@ class ChatHandler(EventHandler):
         )
 
     def _invoke_and_parse(
-        self, prompt: str, ctx: EventContext
+        self, prompt: str, ctx: EventContext, *, conversation_key: str | None = None
     ) -> tuple[str, dict | None]:
-        """Run Claude and parse response. Retries once on parse failure.
+        """Run the configured backend and parse response. Retries once on parse failure.
 
         Returns (status, parsed) where status is 'ok', 'auth_error',
         or 'transient_failure'.
         """
-        result = _run_claude(prompt, ctx.model, ctx.session_ttl)
-        if result is None:
-            return "transient_failure", None
-        if result.stderr:
-            _log(f"Claude stderr: {result.stderr}")
-        if _is_auth_error(result):
-            _log("Auth error detected during Claude invocation")
+        response = ctx.backend.invoke(
+            prompt, conversation_key=conversation_key, allow_tools=True
+        )
+        if response.stderr:
+            _log(f"Backend stderr: {response.stderr}")
+        if response.status == "auth_error":
+            _log("Auth error detected during backend invocation")
             return "auth_error", None
-
-        _log(f"Claude response: {result.stdout}")
-        parsed = _parse_json_response(result.stdout)
+        if response.status not in ("ok", "parse_error"):
+            return "transient_failure", None
+        parsed = response.parsed
 
         if parsed is None:
-            _log(f"Failed to parse Claude response (attempt 1): {result.stdout}")
-            result = _run_claude(prompt, ctx.model, ctx.session_ttl)
-            if result is not None and not _is_auth_error(result):
-                _log(f"Claude retry response: {result.stdout}")
-                parsed = _parse_json_response(result.stdout)
-
+            _log(f"Failed to parse backend response (attempt 1): {response.text}")
+            retry = ctx.backend.invoke(
+                prompt, conversation_key=conversation_key, allow_tools=True
+            )
+            if retry.status == "ok":
+                parsed = retry.parsed
             if parsed is None:
-                _log("Failed to parse Claude response (attempt 2)")
+                _log("Failed to parse backend response (attempt 2)")
                 return "transient_failure", None
+            response = retry
 
-        # Normalize legacy list format to dict
-        if isinstance(parsed, dict):
-            return "ok", parsed
-        return "ok", {
-            "commands": parsed,
-            "memory": None,
-            "self_memory": None,
-            "friendliness": 0,
-        }
+        _log(f"Backend response: {response.text}")
+        return "ok", parsed
 
     def _apply_response(self, parsed: dict, sender: str, guildmate: dict, tier_name: str = "stranger") -> None:
         """Send commands and persist memory updates from Claude's response."""
@@ -758,27 +749,26 @@ class ChatHandler(EventHandler):
             "Keep under 240 characters."
         )
 
-        result = _run_claude(prompt, ctx.model, ctx.session_ttl)
-        if result is None:
-            _log("Hint generation — Claude call failed")
-            return "transient_failure"
-        if result.stderr:
-            _log(f"Hint Claude stderr: {result.stderr}")
-        if _is_auth_error(result):
+        response = ctx.backend.invoke(
+            prompt, conversation_key=None, allow_tools=True
+        )
+        if response.stderr:
+            _log(f"Hint backend stderr: {response.stderr}")
+        if response.status == "auth_error":
             _log("Auth error during hint generation")
             return "auth_error"
+        if response.status not in ("ok", "parse_error"):
+            _log("Hint generation — backend transient failure")
+            return "transient_failure"
+        raw_stdout = response.text
+        parsed = response.parsed
 
-        _log(f"Hint Claude response: {result.stdout}")
-        parsed = _parse_json_response(result.stdout)
-        commands = None
-        if isinstance(parsed, list):
-            commands = parsed
-        elif isinstance(parsed, dict):
-            commands = parsed.get("commands", [])
+        _log(f"Hint response: {raw_stdout}")
+        commands = parsed.get("commands", []) if isinstance(parsed, dict) else None
 
         # Fallback: if JSON parsing failed, extract the hint text directly
         if not commands:
-            raw = result.stdout.strip()
+            raw = raw_stdout.strip()
             # Strip "Sources" section (WebSearch citation block)
             raw = re.split(r"(?im)^sources\s*:?\s*$", raw)[0].strip()
             # Try to extract a /g command if one is embedded in the text
@@ -820,7 +810,7 @@ class ChatHandler(EventHandler):
             memory.store_hint(hint_text)
             _log(f"Sent hide-and-seek hint {new_count} (requested by {sender})")
         else:
-            _log(f"Failed to parse hint response: {result.stdout}")
+            _log(f"Failed to parse hint response: {raw_stdout}")
         return "ok"
 
     def _handle_hide_and_seek_winners(self, sender: str, msg_type: str) -> None:
@@ -885,20 +875,23 @@ class ChatHandler(EventHandler):
             "Reply with ONLY the number of the fact to remove, or -1 if no match."
         )
 
-        result = _run_claude(prompt, ctx.model, ctx.session_ttl, timeout=30)
-        if result is None:
-            _send_response(
-                msg_type, sender, "My mind is clouded — I cannot process that now."
-            )
-            return "ok"
-        if _is_auth_error(result):
+        response = ctx.backend.invoke(
+            prompt, conversation_key=None, allow_tools=False, timeout=30
+        )
+        if response.status == "auth_error":
             _send_response(
                 msg_type, sender, "The Light is distant — I cannot think clearly."
             )
             return "auth_error"
+        if response.status not in ("ok", "parse_error"):
+            _send_response(
+                msg_type, sender, "My mind is clouded — I cannot process that now."
+            )
+            return "ok"
+        text = response.text
 
         try:
-            index = int(result.stdout.strip())
+            index = int(text.strip())
         except ValueError:
             _send_response(
                 msg_type, sender, "I could not determine what to forget, friend."
