@@ -298,8 +298,8 @@ class LoginHandler(EventHandler):
             "Adjust your tone based on your disposition. "
             "Reference something from your memory of them if natural. "
             "If a seasonal event is active, you may mention it naturally.\n"
-            "Output MUST be ONLY a JSON array of /g chat command strings.\n"
-            'Example: ["/g Ah, Fenwick — still chasing glory in Ulduar, I take it?"]'
+            'Output MUST be ONLY a JSON object: {"commands": [/g chat command strings]}.\n'
+            'Example: {"commands": ["/g Ah, Fenwick — still chasing glory in Ulduar, I take it?"]}'
         )
         pool = greetings if greetings is not None else LOGIN_GREETINGS
         return _claude_or_fallback(prompt, pool, name, ctx, "login greeting")
@@ -356,8 +356,8 @@ class AchievementHandler(EventHandler):
             f"{tier_phrasing}{disp_line}{nickname_line}\n"
             "React briefly in guild chat (1 sentence). Stay in character. "
             "Adjust your tone based on your disposition.\n"
-            "Output MUST be ONLY a JSON array of /g chat command strings.\n"
-            'Example: ["/g Well earned, Fenwick. Your persistence serves you well."]'
+            'Output MUST be ONLY a JSON object: {"commands": [/g chat command strings]}.\n'
+            'Example: {"commands": ["/g Well earned, Fenwick. Your persistence serves you well."]}'
         )
         pool = reactions if reactions is not None else ACHIEVEMENT_REACTIONS
         return _claude_or_fallback(prompt, pool, name, ctx, "achievement reaction")
@@ -422,8 +422,8 @@ class LevelUpHandler(EventHandler):
             f"{tier_phrasing}{disp_line}{nickname_line}\n"
             "React briefly in guild chat (1 sentence). Stay in character. "
             "Adjust your tone based on your disposition.\n"
-            "Output MUST be ONLY a JSON array of /g chat command strings.\n"
-            f'Example: ["/g {name}, another step closer to greatness. The Light guides you."]'
+            'Output MUST be ONLY a JSON object: {"commands": [/g chat command strings]}.\n'
+            f'Example: {{"commands": ["/g {name}, another step closer to greatness. The Light guides you."]}}'
         )
         pool = reactions if reactions is not None else LEVELUP_REACTIONS
         return _claude_or_fallback(prompt, pool, name, ctx, "levelup reaction")

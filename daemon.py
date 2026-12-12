@@ -350,9 +350,9 @@ def invoke_claude_proactive(
         f"{calendar_line}"
         "If a seasonal event is active, you may reference it naturally.\n"
         "Keep it to 1-2 sentences. Be natural — a quiet musing, not a speech.\n"
-        "Your output MUST be ONLY a JSON array of /g chat command strings.\n"
-        'Example: ["/g The wind carries the scent of pine... '
-        'reminds me of the march to Hyjal."]'
+        'Your output MUST be ONLY a JSON object: {"commands": [/g chat command strings]}.\n'
+        'Example: {"commands": ["/g The wind carries the scent of pine... '
+        'reminds me of the march to Hyjal."]}'
     )
 
     try:

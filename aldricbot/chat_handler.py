@@ -744,8 +744,8 @@ class ChatHandler(EventHandler):
             "3. Be creative — use metaphor, allusion, and in-character voice.\n"
             "4. Do NOT say coordinates, cardinal directions, or 'I am in [zone]'.\n"
             "5. Use WebSearch to find notable landmarks/NPCs in your zone for accuracy.\n\n"
-            "Output ONLY a JSON array with a single /g command string.\n"
-            'Example: ["/g The bones of a fallen dragon lord rest near where I sit..."]\n'
+            'Output ONLY a JSON object: {"commands": [a single /g command string]}.\n'
+            'Example: {"commands": ["/g The bones of a fallen dragon lord rest near where I sit..."]}\n'
             "Keep under 240 characters."
         )
 
@@ -783,8 +783,8 @@ class ChatHandler(EventHandler):
             # Prefer extracted /g command if code-fence stripping mangled things
             if g_match:
                 raw = g_match.group(0)
-                # Strip JSON array closing syntax the regex may have captured
-                for suffix in ('"]', "']"):
+                # Strip JSON closing syntax the regex may have captured
+                for suffix in ('"]}', '"]', "']"):
                     if raw.endswith(suffix):
                         raw = raw[:-len(suffix)].rstrip()
                         break
