@@ -25,7 +25,7 @@ aldricbot/            Python package
   memory.py           Guildmate and server memory I/O
   persona.py          Persona loading, persona prompt rendering, emote/response accessors
   trade_handler.py    Hide-and-seek trade completion handler
-  web_search.py       DuckDuckGo + trafilatura helpers (used by openai backend tools)
+  web_search.py       ddgs search + trafilatura helpers (used by openai backend tools)
 personas/             Character persona definitions
   aldric.yaml         Default persona — Aldric the paladin chronicler
   class_personalities.yaml  Class-specific speaking styles
@@ -52,7 +52,7 @@ The `LLMBackend` ABC in `aldricbot/llm/base.py` defines a single `invoke(prompt,
 
 - **`ClaudeBackend`** — shells out to `claude -p`, reusing the existing session-continuity mechanism (`--continue` and `--system-prompt-file`). `conversation_key` is ignored; Claude maintains continuity globally.
 - **`AnthropicBackend`** — calls the Claude Messages API with `ALDRICBOT_ANTHROPIC_API_KEY` (or `ANTHROPIC_API_KEY`). Web search is Anthropic's server tool. Persists per-guildmate user/reply text under `anthropic/conversations/`.
-- **`OpenAIBackend`** — talks to any OpenAI-compatible chat completions server (LM Studio is the default target; llama.cpp `llama-server`, vLLM, Ollama OpenAI mode also work). Uses native tool calling for web search and persists per-guildmate `messages[]` arrays so context survives across tool/search exchanges. Requests `response_format={"type": "json_object"}` so grammar-constrained sampling enforces parseable JSON output.
+- **`OpenAIBackend`** — talks to any OpenAI-compatible chat completions server (LM Studio is the default target; llama.cpp `llama-server`, vLLM, Ollama OpenAI mode also work). Uses native tool calling for web search and persists per-guildmate `messages[]` arrays so context survives across tool/search exchanges. On calls without tools (including the parse-error retry), sends the reply shape as a `json_schema` `response_format`; a forced schema stops models from calling tools.
 
 Backend selection is made by `daemon.py` via `--backend claude|anthropic|openai`. When a backend fails (transient/auth/parse error), the per-call site handles it directly via the existing pre-written response pools (LOGIN_GREETINGS, ACHIEVEMENT_REACTIONS, etc.) — no automatic Claude failover.
 

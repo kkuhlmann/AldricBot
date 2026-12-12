@@ -1076,3 +1076,17 @@ def test_guild_invite_no_claude(handler, make_msg, default_ctx, mock_send_chat, 
     msg = make_msg("whisper", "Fenwick", "invite me")
     handler.handle(msg, default_ctx)
     mock_claude.mock.assert_not_called()
+
+
+def test_string_null_fields_do_not_overwrite(handler, make_msg, default_ctx, mock_send_chat, mock_claude, seed_guildmate):
+    """Small models send "null" as text; it must not replace stored memory."""
+    seed_guildmate("Fenwick", summary="A warrior.", nickname="the Scholar", times_spoken=20)
+    memory.save_self_memory("I have a bad knee.")
+    mock_claude(stdout=json.dumps(
+        {"commands": ["/g Aye."], "memory": "null", "self_memory": "null", "nickname": "null"}
+    ))
+    handler.handle(make_msg("guild", "Fenwick", "Hey Aldric, hello"), default_ctx)
+    gm = memory.load_guildmate("Fenwick")
+    assert gm["summary"] == "A warrior."
+    assert gm["nickname"] == "the Scholar"
+    assert memory.load_self_memory()["summary"] == "I have a bad knee."

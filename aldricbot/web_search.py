@@ -136,7 +136,7 @@ def _fetch_and_extract(url: str, title: str, snippet: str, timeout: float) -> Se
 def _ddg_search(query: str, max_results: int) -> list[dict]:
     """Run a DuckDuckGo search. Returns [] on any failure."""
     try:
-        from duckduckgo_search import DDGS
+        from ddgs import DDGS
     except ImportError:
         return []
 
@@ -198,13 +198,13 @@ def search_web(query: str, max_results: int = 5) -> str:
             except Exception as e:
                 fetched.append(SearchResult(url="", title="", error=f"future-failed: {type(e).__name__}"))
 
-    if not fetched or all(r.error and not r.excerpt for r in fetched):
+    if not fetched or all(r.error and not r.excerpt and not r.snippet for r in fetched):
         return f"No relevant results for query: {query!r}."
 
     # Format output for the tool message body.
     parts: list[str] = []
     for i, r in enumerate(fetched, 1):
-        if r.error and not r.excerpt:
+        if r.error and not r.excerpt and not r.snippet:
             parts.append(f"Source {i} — {r.title or '(no title)'} ({r.url or 'unknown URL'})\n[unavailable: {r.error}]\n")
             continue
         body = r.excerpt or r.snippet or "(no extract)"

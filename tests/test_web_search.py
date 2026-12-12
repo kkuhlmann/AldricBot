@@ -97,3 +97,33 @@ def test_all_sources_failing_returns_no_results(monkeypatch):
 
     out = web_search.search_web("anything")
     assert "No relevant results" in out
+
+
+def test_ddg_search_uses_ddgs_package(monkeypatch):
+    """Results come from `ddgs`; the old `duckduckgo_search` package returns junk."""
+    import ddgs
+
+    class FakeDDGS:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def text(self, query, max_results):
+            return [{"href": "http://test.invalid", "title": query, "body": ""}]
+
+    monkeypatch.setattr(ddgs, "DDGS", FakeDDGS)
+    assert web_search._ddg_search("mimiron", 5)[0]["href"] == "http://test.invalid"
+
+
+def test_snippet_used_when_page_fetch_fails(monkeypatch):
+    """Some engines return unfetchable links; their snippets still help."""
+    monkeypatch.setattr(web_search, "_ddg_search", lambda q, n: [
+        {"href": "/go/v1/abc", "title": "Mimiron's Head", "body": "Drops from Yogg-Saron."},
+    ])
+    out = web_search.search_web("mimiron head")
+    assert "Drops from Yogg-Saron." in out

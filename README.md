@@ -257,6 +257,37 @@ export WOW_ACCOUNT_NAME="YOUR_ACCOUNT"
 uv run python daemon.py
 ```
 
+#### Choosing an LLM backend
+
+With `WOW_INSTALL_PATH` and `WOW_ACCOUNT_NAME` set, use one of the commands below.
+
+**Claude Code CLI** (default; uses your `claude` login):
+
+```
+uv run python daemon.py --backend claude --model haiku --persona personas/aldric.yaml
+```
+
+**Claude API** (billed per use; see [Claude API Backend](#claude-api-backend)):
+
+```
+export ALDRICBOT_ANTHROPIC_API_KEY="your-key"
+uv run python daemon.py --backend anthropic --model haiku --persona personas/aldric.yaml
+```
+
+**LM Studio or another OpenAI-compatible server** (start the server first; see [OpenAI-Compatible Backend](#openai-compatible-backend-lm-studio)):
+
+```
+uv run python daemon.py \
+  --backend openai \
+  --llm-url http://127.0.0.1:1234 \
+  --llm-model google/gemma-4-e4b \
+  --persona personas/aldric.yaml
+```
+
+Replace the model with any id listed by `curl http://127.0.0.1:1234/v1/models`. Give `--llm-url` without a trailing `/v1`.
+
+The `anthropic` and `openai` backends require `--persona`. Each setting can also go in `.env` instead of on the command line.
+
 Optional flags:
 
 | Flag                          | Env var                 | Default  | Description                                             |
@@ -328,7 +359,7 @@ uv run python daemon.py \
 
 Or set `ALDRICBOT_BACKEND=openai` + `ALDRICBOT_LLM_URL` + `ALDRICBOT_LLM_MODEL` in `.env`. For a hosted server that needs a key, also set `ALDRICBOT_LLM_API_KEY`.
 
-The daemon requests `response_format={"type": "json_object"}` so the model is grammar-constrained to emit parseable JSON, which keeps small/quantized models reliable. The first response after a fresh model load takes 10-30 seconds (model loading + KV-cache warm); subsequent turns typically respond in 5-15s. Web-search-augmented turns add ~5-10s for DuckDuckGo + content extraction.
+On calls without tools, the daemon sends the reply shape as a `json_schema` `response_format`, so the model is grammar-constrained to emit parseable JSON. Calls that offer web search are left unconstrained (a forced schema stops models from calling tools); an unparseable reply is retried once, constrained. The first response after a fresh model load takes 10-30 seconds (model loading + KV-cache warm); subsequent turns typically respond in 5-15s. Web-search-augmented turns add ~5-10s for the search (via the `ddgs` package, which queries several search engines) plus content extraction. When a result page cannot be fetched, the model gets the engine's short snippet instead.
 
 ### Conversation continuity
 

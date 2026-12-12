@@ -46,16 +46,35 @@ def test_simple_turn_returns_parsed_json(tmp_path, mock_openai_backend):
     assert any(m.get("role") == "assistant" for m in saved)
 
 
-def test_response_format_json_object_passed(tmp_path, mock_openai_backend):
-    """Every chat completion call must request structured JSON output."""
+def test_response_format_is_reply_json_schema(tmp_path, mock_openai_backend):
+    """LM Studio rejects `json_object`, so the reply shape is sent as a JSON schema."""
     payload = {"commands": ["/g hi"], "memory": None, "self_memory": None, "friendliness": 0}
     mock_openai_backend({"content": json.dumps(payload)})
 
     backend = _make_backend(tmp_path)
-    backend.invoke("hi", conversation_key=None)
+    backend.invoke("hi", conversation_key=None, allow_tools=False)
 
-    request_kwargs = mock_openai_backend.captured["calls"][0]
-    assert request_kwargs["response_format"] == {"type": "json_object"}
+    response_format = mock_openai_backend.captured["calls"][0]["response_format"]
+    assert response_format["type"] == "json_schema"
+    schema = response_format["json_schema"]["schema"]
+    assert schema["required"] == ["commands"]
+    assert set(schema["properties"]) == {
+        "commands", "memory", "self_memory", "nickname", "friendliness",
+    }
+
+
+def test_response_format_omitted_when_tools_offered(tmp_path, mock_openai_backend):
+    """A forced JSON schema stops LM Studio models from calling tools."""
+    payload = {"commands": ["/g hi"], "memory": None, "self_memory": None, "friendliness": 0}
+    mock_openai_backend({"content": "no json here"}, {"content": json.dumps(payload)})
+
+    backend = _make_backend(tmp_path)
+    response = backend.invoke("hi", conversation_key=None)
+
+    first, retry = mock_openai_backend.captured["calls"]
+    assert "tools" in first and "response_format" not in first
+    assert "tools" not in retry and retry["response_format"]["type"] == "json_schema"
+    assert response.status == "ok"
 
 
 def test_tool_call_loop_runs_search(tmp_path, mock_openai_backend, mock_search):

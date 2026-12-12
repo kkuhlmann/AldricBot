@@ -50,6 +50,27 @@ SEARCH_WEB_TOOL: dict[str, Any] = {
 }
 
 
+# The reply object the prompts ask for. Only `commands` is required: event and
+# proactive prompts send nothing else.
+REPLY_RESPONSE_FORMAT: dict[str, Any] = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "reply",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "commands": {"type": "array", "items": {"type": "string"}},
+                "memory": {"type": ["string", "null"]},
+                "self_memory": {"type": ["string", "null"]},
+                "nickname": {"type": ["string", "null"]},
+                "friendliness": {"type": "integer"},
+            },
+            "required": ["commands"],
+        },
+    },
+}
+
+
 MAX_TOOL_ITERATIONS = 3
 PARSE_RETRY_REMINDER = (
     "Your previous reply was not valid JSON in the required format. "
@@ -344,11 +365,13 @@ class OpenAIBackend(LLMBackend):
             "model": self._model,
             "messages": _strip_persisted_only_fields(messages),
             "timeout": timeout,
-            "response_format": {"type": "json_object"},
         }
         if tools:
+            # No response_format here: a forced schema stops models calling tools.
             kwargs["tools"] = tools
             kwargs["tool_choice"] = tool_choice
+        else:
+            kwargs["response_format"] = REPLY_RESPONSE_FORMAT
 
         try:
             return self._client.chat.completions.create(**kwargs)

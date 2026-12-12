@@ -203,6 +203,13 @@ AUTH_DOWN_RESPONSES = [
 ]
 
 
+def _text_or_none(value):
+    """Treat the text "null" as JSON null; small models often send it."""
+    if isinstance(value, str) and value.strip().lower() == "null":
+        return None
+    return value
+
+
 class ChatHandler(EventHandler):
     """Handles guild, party, raid, and whisper messages."""
 
@@ -533,18 +540,18 @@ class ChatHandler(EventHandler):
                 guildmate["friendliness"] = max(-10.0, min(10.0, new_score))
 
         # Update nickname (only for Familiar+ tiers)
-        nickname_update = parsed.get("nickname")
+        nickname_update = _text_or_none(parsed.get("nickname"))
         if nickname_update and tier_name in ("familiar", "well_known"):
             guildmate["nickname"] = nickname_update
 
         # Update memory
-        memory_update = parsed.get("memory")
+        memory_update = _text_or_none(parsed.get("memory"))
         if memory_update:
             guildmate["summary"] = memory_update
         memory.save_guildmate(sender, guildmate)
 
         # Update self-memory
-        self_memory_update = parsed.get("self_memory")
+        self_memory_update = _text_or_none(parsed.get("self_memory"))
         if self_memory_update:
             memory.save_self_memory(self_memory_update)
 
