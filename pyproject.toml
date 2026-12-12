@@ -12,6 +12,7 @@ dependencies = [
     "duckduckgo-search>=6.0",
     "trafilatura>=1.10",
     "requests>=2.31",
+    "anthropic>=1.0",
 ]
 
 [dependency-groups]

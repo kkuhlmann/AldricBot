@@ -49,6 +49,20 @@ STATE_DIR = BASE_STATE_DIR
 PROACTIVE_TIME_FILE = STATE_DIR / "next_proactive_cycle.txt"
 
 
+def _anthropic_api_key() -> str | None:
+    """Return the API key for the anthropic backend, preferring the bot's own variable."""
+    return os.environ.get("ALDRICBOT_ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
+
+
+def _auth_hint(backend_name: str, llm_url: str) -> str:
+    """Return what to check when the backend's health check fails."""
+    if backend_name == "claude":
+        return "Re-authenticate via SSH: claude auth login"
+    if backend_name == "anthropic":
+        return "Check the API key, its credit balance, and the network"
+    return "Confirm the OpenAI-compatible server is reachable at " + llm_url
+
+
 def _init_daemon_paths(character_name: str) -> None:
     """Reconfigure daemon-level paths for a specific character."""
     global STATE_DIR, PROACTIVE_TIME_FILE
@@ -190,8 +204,9 @@ def parse_args():
     parser.add_argument(
         "--backend",
         default=os.environ.get("ALDRICBOT_BACKEND", "claude"),
-        choices=["claude", "openai"],
+        choices=["claude", "anthropic", "openai"],
         help="LLM backend. claude (default) shells out to `claude -p`; "
+             "anthropic calls the Claude API with an API key; "
              "openai talks to any OpenAI-compatible server (e.g. LM Studio). "
              "Also via ALDRICBOT_BACKEND.",
     )
@@ -199,7 +214,7 @@ def parse_args():
         "--model",
         default=os.environ.get("ALDRICBOT_MODEL"),
         choices=["opus", "sonnet", "haiku"],
-        help="Claude model (only used when --backend=claude). "
+        help="Claude model (used by the claude and anthropic backends). "
              "Also settable via ALDRICBOT_MODEL env var.",
     )
     parser.add_argument(
@@ -413,6 +428,11 @@ def main():
     """Main game loop."""
     args = parse_args()
 
+    if args.backend == "anthropic" and not (args.persona and _anthropic_api_key()):
+        print("Error: --backend=anthropic requires --persona and "
+              "ALDRICBOT_ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY)", file=sys.stderr)
+        sys.exit(2)
+
     if args.backend == "openai" and not args.llm_model:
         print("Error: --backend=openai requires --llm-model or ALDRICBOT_LLM_MODEL", file=sys.stderr)
         sys.exit(2)
@@ -425,7 +445,7 @@ def main():
         # --character / ALDRICBOT_CHARACTER is the single source of truth for name
         persona["name"] = args.character
         rendered_persona = persona_mod.render_claude_md(persona)
-        if args.backend == "openai":
+        if args.backend != "claude":
             persona_text = rendered_persona
         _log(f"Persona loaded: {args.character} ({args.persona})")
 
@@ -455,7 +475,7 @@ def main():
     _log(f"Starting AldricBot daemon (PID {os.getpid()})")
     _log(f"Character: {args.character}")
     _log(f"Backend: {args.backend}")
-    if args.backend == "claude":
+    if args.backend in ("claude", "anthropic"):
         _log(f"Model: {args.model or 'haiku'}")
     else:
         _log(f"OpenAI-compatible URL: {args.llm_url}")
@@ -495,6 +515,8 @@ def main():
         llm_model=args.llm_model,
         llm_ctx_size=args.llm_ctx_size,
         llm_max_history_pairs=args.llm_max_history_pairs,
+        anthropic_api_key=_anthropic_api_key(),
+        llm_api_key=os.environ.get("ALDRICBOT_LLM_API_KEY"),
     )
 
     cycle = 0
@@ -509,10 +531,7 @@ def main():
         _log("Auth verified: backend healthy")
     else:
         _log("WARNING: Auth/health check failed at startup — backend calls will be skipped")
-        if args.backend == "claude":
-            _log("Re-authenticate via SSH: claude auth login")
-        else:
-            _log("Confirm the OpenAI-compatible server is reachable at " + args.llm_url)
+        _log(_auth_hint(args.backend, args.llm_url))
         auth_ok = False
 
     prev_gold = None
@@ -551,8 +570,7 @@ def main():
                     _log("Backend restored — resuming calls")
                 elif not auth_ok and was_ok:
                     _log("WARNING: Backend unhealthy — pausing calls")
-                    if args.backend == "claude":
-                        _log("Re-authenticate via SSH: claude auth login")
+                    _log(_auth_hint(args.backend, args.llm_url))
 
             # Periodic keepalive — only relevant for backends that need it (Claude OAuth).
             if (
@@ -564,8 +582,7 @@ def main():
                 if not auth_keepalive(backend):
                     auth_ok = False
                     _log("WARNING: Keepalive failed — pausing backend calls")
-                    if args.backend == "claude":
-                        _log("Re-authenticate via SSH: claude auth login")
+                    _log(_auth_hint(args.backend, args.llm_url))
                 next_keepalive = cycle + AUTH_KEEPALIVE_INTERVAL
 
             # Check persistent trade-completed flag (primary detection path)
@@ -616,8 +633,8 @@ def main():
             auth_ok, had_messages = dispatcher.dispatch(state, ctx)
 
             if not auth_ok and ctx.auth_ok != auth_ok:
-                _log("WARNING: Auth expired — pausing Claude calls")
-                _log("Re-authenticate via SSH: claude auth login")
+                _log("WARNING: Auth expired — pausing backend calls")
+                _log(_auth_hint(args.backend, args.llm_url))
 
             if had_messages:
                 # Reset idle/proactive timers — activity just happened
@@ -654,8 +671,8 @@ def main():
                     )
                     if not ok:
                         auth_ok = False
-                        _log("WARNING: Auth expired — pausing Claude calls")
-                        _log("Re-authenticate via SSH: claude auth login")
+                        _log("WARNING: Auth expired — pausing backend calls")
+                        _log(_auth_hint(args.backend, args.llm_url))
                 next_emote_cycle = cycle + _random_emote_delay(emote_min_cycles, emote_max_cycles)
                 next_proactive_cycle = cycle + _random_proactive_delay(proactive_min_cycles, proactive_max_cycles)
                 _save_proactive_cycle(next_proactive_cycle)

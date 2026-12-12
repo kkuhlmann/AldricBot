@@ -79,6 +79,7 @@ class OpenAIBackend(LLMBackend):
         store: ConversationStore,
         search_fn: Callable[[str, int], str] | None = None,
         request_timeout: float = 60.0,
+        api_key: str | None = None,
     ):
         self._base_url = base_url.rstrip("/")
         self._model = model
@@ -92,7 +93,7 @@ class OpenAIBackend(LLMBackend):
         self._search_fn = search_fn
 
         from openai import OpenAI
-        self._client = OpenAI(base_url=f"{self._base_url}/v1", api_key="not-needed")
+        self._client = OpenAI(base_url=f"{self._base_url}/v1", api_key=api_key or "not-needed")
 
     # ── Public API ────────────────────────────────────────────────────
 

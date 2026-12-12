@@ -1,7 +1,8 @@
 """LLM backend abstraction for AldricBot.
 
-Two implementations:
+Three implementations:
 - ClaudeBackend: shells out to the `claude -p` CLI (existing behavior).
+- AnthropicBackend: Claude Messages API with an API key.
 - OpenAIBackend: HTTP to any OpenAI-compatible server (LM Studio, llama.cpp, Ollama OpenAI mode, etc).
 
 Backend selection happens via daemon CLI flags / env vars, see factory.get_backend.
