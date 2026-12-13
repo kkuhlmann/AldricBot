@@ -82,6 +82,8 @@ class EventContext:
     calendar_context: str = ""
     character_name: str = "Aldric"
     persona: dict | None = None
+    backend: object | None = None
+    backend_kind: str = "claude"
 
 
 class EventHandler:
@@ -120,55 +122,10 @@ def _is_auth_error(result) -> bool:
     return False
 
 
-def _session_is_valid(ttl_hours: int) -> bool:
-    session_file = STATE_DIR / "session_start.txt"
-    try:
-        start = float(session_file.read_text().strip())
-        return (time.time() - start) < ttl_hours * 3600
-    except (FileNotFoundError, ValueError, OSError):
-        return False
+def _parse_json_response(text: str) -> dict | None:
+    """Parse the model's response as a JSON object {commands, memory, ...}.
 
-
-def _refresh_session() -> None:
-    session_file = STATE_DIR / "session_start.txt"
-    session_file.write_text(str(time.time()))
-
-
-def _build_claude_cmd(model: str | None, session_ttl: int) -> list[str]:
-    cmd = ["claude", "-p", "--allowedTools", "WebSearch"]
-    if model:
-        cmd.extend(["--model", model])
-    if _session_is_valid(session_ttl):
-        cmd.append("--continue")
-    else:
-        _refresh_session()
-        if PERSONA_PROMPT_PATH.exists():
-            cmd.extend(["--system-prompt-file", str(PERSONA_PROMPT_PATH)])
-    return cmd
-
-
-def _run_claude(prompt: str, model: str | None, session_ttl: int, timeout: int = 60) -> subprocess.CompletedProcess | None:
-    """Run a Claude subprocess. Returns the result or None on error."""
-    cmd = _build_claude_cmd(model, session_ttl)
-    cmd.append(prompt)
-    try:
-        return subprocess.run(cmd, timeout=timeout, check=False, capture_output=True, text=True)
-    except FileNotFoundError:
-        _log("Error: 'claude' command not found")
-        return None
-    except subprocess.TimeoutExpired:
-        _log(f"Error: Claude timed out after {timeout}s")
-        return None
-    except Exception as e:
-        _log(f"Error invoking Claude: {e}")
-        return None
-
-
-def _parse_json_response(text: str) -> dict | list | None:
-    """Parse Claude's response as JSON. Handles code fences.
-
-    Returns a dict (new format: {commands, memory}), a list (legacy format),
-    or None on failure.
+    Handles code fences and prose-wrapped JSON. Returns the dict or None on failure.
     """
     text = text.strip()
     if text.startswith("```"):
@@ -179,26 +136,19 @@ def _parse_json_response(text: str) -> dict | list | None:
         parsed = json.loads(text)
         if isinstance(parsed, dict) and "commands" in parsed:
             return parsed
-        if isinstance(parsed, list) and all(isinstance(s, str) for s in parsed):
-            return parsed
     except (json.JSONDecodeError, TypeError):
         pass
-    # Fallback: extract JSON embedded in prose (e.g. when Claude uses WebSearch)
-    for start_char, end_char in [("[", "]"), ("{", "}")]:
-        start = text.find(start_char)
-        if start == -1:
-            continue
-        end = text.rfind(end_char)
-        if end <= start:
-            continue
-        try:
-            parsed = json.loads(text[start:end + 1])
-            if isinstance(parsed, dict) and "commands" in parsed:
-                return parsed
-            if isinstance(parsed, list) and all(isinstance(s, str) for s in parsed):
-                return parsed
-        except (json.JSONDecodeError, TypeError):
-            pass
+    # Fallback: extract a JSON object embedded in prose (e.g. when Claude uses WebSearch).
+    start = text.find("{")
+    if start != -1:
+        end = text.rfind("}")
+        if end > start:
+            try:
+                parsed = json.loads(text[start:end + 1])
+                if isinstance(parsed, dict) and "commands" in parsed:
+                    return parsed
+            except (json.JSONDecodeError, TypeError):
+                pass
     return None
 
 
@@ -274,27 +224,25 @@ class CooldownTracker:
 
 def _claude_or_fallback(prompt: str, fallback_pool: list[str], name: str,
                         ctx: EventContext, label: str = "reaction") -> bool:
-    """Run Claude for a short reaction; fall back to a random pool message.
+    """Run the configured backend for a short reaction; fall back to a pool message.
 
     Returns True if auth is OK, False on auth error.
     """
-    result = _run_claude(prompt, ctx.model, ctx.session_ttl)
-    if result is None:
-        _send_guild_message(random.choice(fallback_pool).format(name=name))
-        return True
-    if _is_auth_error(result):
+    response = ctx.backend.invoke(prompt, conversation_key=None, allow_tools=False)
+    if response.status == "auth_error":
         _send_guild_message(random.choice(fallback_pool).format(name=name))
         return False
-
-    _log(f"Claude {label}: {result.stdout}")
-    parsed = _parse_json_response(result.stdout)
-    if parsed:
-        commands = parsed if isinstance(parsed, list) else parsed.get("commands", [])
+    if response.status != "ok":
+        _send_guild_message(random.choice(fallback_pool).format(name=name))
+        return True
+    _log(f"Backend {label}: {response.text}")
+    parsed = response.parsed
+    if isinstance(parsed, dict):
+        commands = parsed.get("commands", [])
         if commands:
             _send_commands(commands)
-            _log(f"Sent Claude {label} for {name}")
+            _log(f"Sent backend {label} for {name}")
             return True
-
     _send_guild_message(random.choice(fallback_pool).format(name=name))
     return True
 
@@ -350,8 +298,8 @@ class LoginHandler(EventHandler):
             "Adjust your tone based on your disposition. "
             "Reference something from your memory of them if natural. "
             "If a seasonal event is active, you may mention it naturally.\n"
-            "Output MUST be ONLY a JSON array of /g chat command strings.\n"
-            'Example: ["/g Ah, Fenwick — still chasing glory in Ulduar, I take it?"]'
+            'Output MUST be ONLY a JSON object: {"commands": [/g chat command strings]}.\n'
+            'Example: {"commands": ["/g Ah, Fenwick — still chasing glory in Ulduar, I take it?"]}'
         )
         pool = greetings if greetings is not None else LOGIN_GREETINGS
         return _claude_or_fallback(prompt, pool, name, ctx, "login greeting")
@@ -408,8 +356,8 @@ class AchievementHandler(EventHandler):
             f"{tier_phrasing}{disp_line}{nickname_line}\n"
             "React briefly in guild chat (1 sentence). Stay in character. "
             "Adjust your tone based on your disposition.\n"
-            "Output MUST be ONLY a JSON array of /g chat command strings.\n"
-            'Example: ["/g Well earned, Fenwick. Your persistence serves you well."]'
+            'Output MUST be ONLY a JSON object: {"commands": [/g chat command strings]}.\n'
+            'Example: {"commands": ["/g Well earned, Fenwick. Your persistence serves you well."]}'
         )
         pool = reactions if reactions is not None else ACHIEVEMENT_REACTIONS
         return _claude_or_fallback(prompt, pool, name, ctx, "achievement reaction")
@@ -474,8 +422,8 @@ class LevelUpHandler(EventHandler):
             f"{tier_phrasing}{disp_line}{nickname_line}\n"
             "React briefly in guild chat (1 sentence). Stay in character. "
             "Adjust your tone based on your disposition.\n"
-            "Output MUST be ONLY a JSON array of /g chat command strings.\n"
-            f'Example: ["/g {name}, another step closer to greatness. The Light guides you."]'
+            'Output MUST be ONLY a JSON object: {"commands": [/g chat command strings]}.\n'
+            f'Example: {{"commands": ["/g {name}, another step closer to greatness. The Light guides you."]}}'
         )
         pool = reactions if reactions is not None else LEVELUP_REACTIONS
         return _claude_or_fallback(prompt, pool, name, ctx, "levelup reaction")

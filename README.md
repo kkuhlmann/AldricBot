@@ -231,7 +231,7 @@ uv run python -m aldricbot.persona \
 
 - Python 3.10+
 - [uv](https://docs.astral.sh/uv/) (package manager)
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`claude` command)
+- One of: [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`claude` command, default), a [Claude API key](#claude-api-backend), or an [OpenAI-compatible server](#openai-compatible-backend-lm-studio)
 - WoW 3.3.5a client (ChromieCraft)
 
 ### Install
@@ -257,11 +257,43 @@ export WOW_ACCOUNT_NAME="YOUR_ACCOUNT"
 uv run python daemon.py
 ```
 
+#### Choosing an LLM backend
+
+With `WOW_INSTALL_PATH` and `WOW_ACCOUNT_NAME` set, use one of the commands below.
+
+**Claude Code CLI** (default; uses your `claude` login):
+
+```
+uv run python daemon.py --backend claude --model haiku --persona personas/aldric.yaml
+```
+
+**Claude API** (billed per use; see [Claude API Backend](#claude-api-backend)):
+
+```
+export ALDRICBOT_ANTHROPIC_API_KEY="your-key"
+uv run python daemon.py --backend anthropic --model haiku --persona personas/aldric.yaml
+```
+
+**LM Studio or another OpenAI-compatible server** (start the server first; see [OpenAI-Compatible Backend](#openai-compatible-backend-lm-studio)):
+
+```
+uv run python daemon.py \
+  --backend openai \
+  --llm-url http://127.0.0.1:1234 \
+  --llm-model google/gemma-4-e4b \
+  --persona personas/aldric.yaml
+```
+
+Replace the model with any id listed by `curl http://127.0.0.1:1234/v1/models`. Give `--llm-url` without a trailing `/v1`.
+
+The `anthropic` and `openai` backends require `--persona`. Each setting can also go in `.env` instead of on the command line.
+
 Optional flags:
 
 | Flag                          | Env var                 | Default  | Description                                             |
 | ----------------------------- | ----------------------- | -------- | ------------------------------------------------------- |
-| `--model {opus,sonnet,haiku}` | `ALDRICBOT_MODEL`       | haiku    | Claude model to use                                     |
+| `--backend {claude,anthropic,openai}` | `ALDRICBOT_BACKEND` | `claude` | LLM backend (see [Claude API Backend](#claude-api-backend) and [OpenAI-Compatible Backend](#openai-compatible-backend-lm-studio)) |
+| `--model {opus,sonnet,haiku}` | `ALDRICBOT_MODEL`       | haiku    | Claude model (`claude` and `anthropic` backends)        |
 | `--session-ttl N`             | `ALDRICBOT_SESSION_TTL` | 24       | Hours before conversation context resets                |
 | `--admin NAME`                | `ALDRICBOT_ADMIN`       | _(none)_ | Character name that can use admin commands              |
 | `--character NAME`            | `ALDRICBOT_CHARACTER`   | `Aldric` | Character name for greeting prefix and memory isolation |
@@ -270,6 +302,10 @@ Optional flags:
 | `--proactive-rp / --no-proactive-rp` | `ALDRICBOT_PROACTIVE_RP` | enabled | Enable/disable proactive RP messages            |
 | `--emote-cadence MIN-MAX`     | `ALDRICBOT_EMOTE_CADENCE` | `8-12` | Idle emote cadence in minutes                          |
 | `--proactive-cadence MIN-MAX` | `ALDRICBOT_PROACTIVE_CADENCE` | `120-240` | Proactive RP cadence in minutes                  |
+| `--llm-url URL`               | `ALDRICBOT_LLM_URL`     | `http://127.0.0.1:1234` | OpenAI-compatible server base URL (only when `--backend=openai`) |
+| `--llm-model NAME`            | `ALDRICBOT_LLM_MODEL`   | _(required)_ | Model identifier sent to the server. Required when `--backend=openai`. |
+| `--llm-ctx-size N`            | `ALDRICBOT_LLM_CTX_SIZE` | `8192`  | Context-window hint for token-budget pruning            |
+| `--llm-max-history-pairs N`   | `ALDRICBOT_LLM_MAX_HISTORY_PAIRS` | `20` | Max user/assistant pairs to keep per guildmate (`openai` and `anthropic`) |
 
 ### Stop
 
@@ -278,6 +314,63 @@ kill $(cat ~/.aldricbot/daemon.lock)
 ```
 
 Aldric will send a farewell emote before exiting: _closes his journal, tucks it beneath his arm, and walks slowly into the distance._
+
+## Claude API Backend
+
+Call the Claude API directly with an API key instead of going through Claude Code and a subscription login.
+
+1. Create a key in the [Claude Console](https://platform.claude.com/).
+2. Put it in `.env`:
+   ```
+   ALDRICBOT_BACKEND=anthropic
+   ALDRICBOT_ANTHROPIC_API_KEY=your-key
+   ALDRICBOT_PERSONA=personas/aldric.yaml
+   ```
+3. Run `uv run python daemon.py`.
+
+- **Cost** — API use is billed per token, separately from a subscription, and web searches are billed per search. Web search must be enabled for your organization in the Console.
+- **Models** — `--model` picks `claude-haiku-5-5` (default), `claude-sonnet-5-5`, or `claude-opus-5-5`.
+- **History** — stored per guildmate under `~/.aldricbot/characters/<character>/anthropic/conversations/`. TTL and pair cap work as for the OpenAI backend.
+- **Key name** — `ANTHROPIC_API_KEY` also works, but if you later switch back to `--backend claude`, the CLI would use that key and bill the API.
+
+## OpenAI-Compatible Backend (LM Studio)
+
+Run AldricBot against any OpenAI-compatible chat completions server instead of Claude. The default target is [LM Studio](https://lmstudio.ai/) — host the model on a separate machine and have the daemon talk to it remotely. Other servers work too: llama.cpp's `llama-server`, vLLM, Ollama in OpenAI mode, etc. Tool-call-capable instruction models work best (Qwen2.5 Instruct, Llama 3.1 Instruct, Mistral Instruct).
+
+### Requirements
+
+A host running LM Studio with a tool-call-capable model loaded, reachable from the AldricBot machine.
+
+### Setup
+
+1. On the model-host machine, install LM Studio and load a tool-capable model (e.g. Qwen2.5 7B Instruct).
+2. In LM Studio: **Developer → Local Server → Start Server** (default port 1234). Confirm it's reachable: `curl http://<host>:1234/v1/models` should list the loaded model.
+3. Note the model identifier shown in `/v1/models` — that's what you'll pass as `--llm-model`.
+
+### Run with the OpenAI backend
+
+```
+uv run python daemon.py \
+  --backend openai \
+  --llm-url http://<lmstudio-host>:1234 \
+  --llm-model <model-id-from-LM-Studio> \
+  --persona personas/aldric.yaml
+```
+
+Or set `ALDRICBOT_BACKEND=openai` + `ALDRICBOT_LLM_URL` + `ALDRICBOT_LLM_MODEL` in `.env`. For a hosted server that needs a key, also set `ALDRICBOT_LLM_API_KEY`.
+
+On calls without tools, the daemon sends the reply shape as a `json_schema` `response_format`, so the model is grammar-constrained to emit parseable JSON. Calls that offer web search are left unconstrained (a forced schema stops models from calling tools); an unparseable reply is retried once, constrained. The first response after a fresh model load takes 10-30 seconds (model loading + KV-cache warm); subsequent turns typically respond in 5-15s. Web-search-augmented turns add ~5-10s for the search (via the `ddgs` package, which queries several search engines) plus content extraction. When a result page cannot be fetched, the model gets the engine's short snippet instead.
+
+### Conversation continuity
+
+The openai backend persists per-guildmate `messages[]` arrays under `~/.aldricbot/characters/<character>/conversations/<guildmate>.json`. Each thread carries through tool/search exchanges so context survives web searches. TTL matches `--session-ttl` (default 24h). Pruning caps history to `--llm-max-history-pairs` (default 20) per guildmate.
+
+### Troubleshooting
+
+- **Server unreachable** — `curl http://<host>:1234/v1/models` should return the loaded model. Check LM Studio's local-server status and any firewall/network policy on the host.
+- **Model identifier mismatch** — `--llm-model` must match an id from `/v1/models`. On a 404 / "model not found" error, list models and copy the exact id.
+- **Reset the search cache** — restart the daemon. Search results are cached in-memory only.
+- **Switch back to Claude** — set `--backend claude` (or unset `ALDRICBOT_BACKEND`). Existing conversation files under `~/.aldricbot/characters/<character>/conversations/` are left in place.
 
 ## Project Structure
 

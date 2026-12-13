@@ -42,7 +42,7 @@ class TestLoginHandler:
 
     def test_known_invokes_claude(self, handler, make_msg, default_ctx, mock_send_chat, mock_claude, seed_guildmate):
         seed_guildmate("Fenwick", summary="A warrior who loves Ulduar.")
-        mock_claude(stdout=json.dumps(["/g Welcome back, Fenwick!"]))
+        mock_claude(stdout=json.dumps({"commands": ["/g Welcome back, Fenwick!"], "memory": None, "self_memory": None, "friendliness": 0}))
         msg = make_msg("login", "Fenwick", "", time=100.0)
         result = handler.handle(msg, default_ctx)
         assert result is True
@@ -106,7 +106,7 @@ class TestAchievementHandler:
 
     def test_known_invokes_claude(self, handler, make_msg, default_ctx, mock_send_chat, mock_claude, seed_guildmate):
         seed_guildmate("Fenwick", summary="A warrior who loves raids.")
-        mock_claude(stdout=json.dumps(["/g Glory at last, Fenwick!"]))
+        mock_claude(stdout=json.dumps({"commands": ["/g Glory at last, Fenwick!"], "memory": None, "self_memory": None, "friendliness": 0}))
         msg = make_msg("achievement", "Fenwick", "Glory of the Raider", time=100.0)
         result = handler.handle(msg, default_ctx)
         assert result is True
@@ -157,7 +157,7 @@ class TestLevelUpHandler:
 
     def test_known_invokes_claude(self, handler, make_msg, default_ctx, mock_send_chat, mock_claude, seed_guildmate):
         seed_guildmate("Fenwick", summary="A warrior leveling through Northrend.")
-        mock_claude(stdout=json.dumps(["/g Another step forward, Fenwick!"]))
+        mock_claude(stdout=json.dumps({"commands": ["/g Another step forward, Fenwick!"], "memory": None, "self_memory": None, "friendliness": 0}))
         msg = make_msg("levelup", "Fenwick", "72", time=100.0)
         result = handler.handle(msg, default_ctx)
         assert result is True

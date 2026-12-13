@@ -1,0 +1,9 @@
+name: LM Studio
+version: 0.0.1
+schema: v1
+
+models:
+  - name: qwen/qwen2.5-coder-14b
+    provider: lmstudio
+    model: qwen/qwen2.5-coder-14b
+    apiBase: http://<MY_ENDPOINT>/v1 # if running a remote instance of LM Studio

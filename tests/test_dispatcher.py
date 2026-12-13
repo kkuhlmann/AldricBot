@@ -16,6 +16,17 @@ from aldricbot.events import (
     LevelUpHandler,
     LoginHandler,
 )
+from aldricbot.llm.claude_backend import ClaudeBackend
+
+
+def _ctx_with_backend(tmp_path, **overrides) -> EventContext:
+    backend = ClaudeBackend(
+        state_dir=tmp_path,
+        persona_prompt_path=None,
+        model="haiku",
+        session_ttl_hours=24,
+    )
+    return EventContext(auth_ok=True, backend=backend, **overrides)
 
 
 @pytest.fixture
@@ -51,8 +62,7 @@ def test_new_messages_dispatched():
         {"type": "guild", "text": "A: Hello", "time": 100.0},
         {"type": "guild", "text": "B: Hi", "time": 200.0},
     ]}
-    ctx = EventContext(auth_ok=True)
-    auth_ok, had = d.dispatch(state, ctx)
+    auth_ok, had = d.dispatch(state, EventContext())
     assert had is True
     assert len(chat.handled) == 2
     assert d.chat_last_time == 200.0
@@ -68,8 +78,7 @@ def test_old_messages_skipped():
         {"type": "guild", "text": "A: Old", "time": 100.0},
         {"type": "guild", "text": "B: New", "time": 200.0},
     ]}
-    ctx = EventContext(auth_ok=True)
-    d.dispatch(state, ctx)
+    d.dispatch(state, EventContext())
     assert len(chat.handled) == 1
     assert chat.handled[0]["time"] == 200.0
 
@@ -86,8 +95,7 @@ def test_chat_and_event_timestamps_independent():
     state = {"chatMessages": [
         {"type": "login", "text": "Fenwick", "time": 100.0},
     ]}
-    ctx = EventContext(auth_ok=True)
-    d.dispatch(state, ctx)
+    d.dispatch(state, EventContext())
     # Login at time 100 should still be dispatched (event timestamp is 0)
     assert len(login.handled) == 1
 
@@ -103,8 +111,7 @@ def test_event_timestamp_does_not_block_chat():
     state = {"chatMessages": [
         {"type": "guild", "text": "A: Hello", "time": 100.0},
     ]}
-    ctx = EventContext(auth_ok=True)
-    d.dispatch(state, ctx)
+    d.dispatch(state, EventContext())
     assert len(chat.handled) == 1
 
 
@@ -202,7 +209,7 @@ def test_auth_failure_propagates():
     failing = StubHandler(["guild"], return_ok=False)
     d.register(failing)
 
-    ctx = EventContext(auth_ok=True)
+    ctx = EventContext()
     state = {"chatMessages": [{"type": "guild", "text": "A: Hi", "time": 100.0}]}
     auth_ok, had = d.dispatch(state, ctx)
     assert auth_ok is False
@@ -292,17 +299,22 @@ _HOSTILE_TIER_PHRASING = (
 
 
 def _mock_claude_response(commands):
-    """Create a mock subprocess result with valid JSON output."""
+    """Create a mock subprocess result with valid JSON object output."""
     result = MagicMock()
     result.returncode = 0
-    result.stdout = json.dumps(commands)
+    result.stdout = json.dumps({
+        "commands": commands,
+        "memory": None,
+        "self_memory": None,
+        "friendliness": 0,
+    })
     result.stderr = ""
     return result
 
 
-@patch("aldricbot.events._run_claude")
+@patch("aldricbot.llm.claude_backend._run_claude")
 @patch("aldricbot.events.memory")
-def test_login_prompt_includes_warm_disposition(mock_memory, mock_run, mock_send_chat):
+def test_login_prompt_includes_warm_disposition(mock_memory, mock_run, mock_send_chat, tmp_path):
     """Login greeting prompt includes relationship tier and warm disposition."""
     mock_memory.load_guildmate.return_value = dict(_GUILDMATE)
     mock_memory.get_relationship_tier.return_value = (
@@ -313,7 +325,7 @@ def test_login_prompt_includes_warm_disposition(mock_memory, mock_run, mock_send
     mock_run.return_value = _mock_claude_response(["/g Well met, Fenwick!"])
 
     handler = LoginHandler()
-    ctx = EventContext(auth_ok=True)
+    ctx = _ctx_with_backend(tmp_path)
     handler.handle({"type": "login", "text": "Fenwick", "time": 100.0}, ctx)
 
     prompt = mock_run.call_args[0][0]
@@ -322,9 +334,9 @@ def test_login_prompt_includes_warm_disposition(mock_memory, mock_run, mock_send
     assert "Adjust your tone based on your disposition" in prompt
 
 
-@patch("aldricbot.events._run_claude")
+@patch("aldricbot.llm.claude_backend._run_claude")
 @patch("aldricbot.events.memory")
-def test_achievement_prompt_includes_hostile_disposition(mock_memory, mock_run, mock_send_chat):
+def test_achievement_prompt_includes_hostile_disposition(mock_memory, mock_run, mock_send_chat, tmp_path):
     """Achievement reaction prompt includes hostile disposition."""
     guildmate = dict(_GUILDMATE, friendliness=-8.0)
     mock_memory.load_guildmate.return_value = guildmate
@@ -336,7 +348,7 @@ def test_achievement_prompt_includes_hostile_disposition(mock_memory, mock_run, 
     mock_run.return_value = _mock_claude_response(["/g ...noted."])
 
     handler = AchievementHandler()
-    ctx = EventContext(auth_ok=True)
+    ctx = _ctx_with_backend(tmp_path)
     handler.handle({"type": "achievement", "text": "Fenwick: Glory of the Raider", "time": 100.0}, ctx)
 
     prompt = mock_run.call_args[0][0]
@@ -344,9 +356,9 @@ def test_achievement_prompt_includes_hostile_disposition(mock_memory, mock_run, 
     assert "Stay in character" in prompt
 
 
-@patch("aldricbot.events._run_claude")
+@patch("aldricbot.llm.claude_backend._run_claude")
 @patch("aldricbot.events.memory")
-def test_levelup_prompt_omits_neutral_disposition(mock_memory, mock_run, mock_send_chat):
+def test_levelup_prompt_omits_neutral_disposition(mock_memory, mock_run, mock_send_chat, tmp_path):
     """Level-up reaction prompt omits disposition line when neutral."""
     guildmate = dict(_GUILDMATE, friendliness=0.0)
     mock_memory.load_guildmate.return_value = guildmate
@@ -359,7 +371,7 @@ def test_levelup_prompt_omits_neutral_disposition(mock_memory, mock_run, mock_se
     mock_run.return_value = _mock_claude_response(["/g Well done, Fenwick."])
 
     handler = LevelUpHandler()
-    ctx = EventContext(auth_ok=True)
+    ctx = _ctx_with_backend(tmp_path)
     handler.handle({"type": "levelup", "text": "Fenwick:73", "time": 100.0}, ctx)
 
     prompt = mock_run.call_args[0][0]

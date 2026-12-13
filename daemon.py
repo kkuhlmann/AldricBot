@@ -22,7 +22,6 @@ import json
 import os
 import random
 import signal
-import subprocess
 import sys
 import time
 from datetime import datetime
@@ -39,8 +38,6 @@ from aldricbot.events import (
     EventDispatcher,
     LevelUpHandler,
     LoginHandler,
-    _is_auth_error,
-    _parse_json_response,
     _send_commands,
 )
 
@@ -49,15 +46,27 @@ DAEMON_LOCK = BASE_STATE_DIR / "daemon.lock"
 
 # Per-character paths — set by _init_daemon_paths()
 STATE_DIR = BASE_STATE_DIR
-SESSION_START_FILE = STATE_DIR / "session_start.txt"
 PROACTIVE_TIME_FILE = STATE_DIR / "next_proactive_cycle.txt"
+
+
+def _anthropic_api_key() -> str | None:
+    """Return the API key for the anthropic backend, preferring the bot's own variable."""
+    return os.environ.get("ALDRICBOT_ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
+
+
+def _auth_hint(backend_name: str, llm_url: str) -> str:
+    """Return what to check when the backend's health check fails."""
+    if backend_name == "claude":
+        return "Re-authenticate via SSH: claude auth login"
+    if backend_name == "anthropic":
+        return "Check the API key, its credit balance, and the network"
+    return "Confirm the OpenAI-compatible server is reachable at " + llm_url
 
 
 def _init_daemon_paths(character_name: str) -> None:
     """Reconfigure daemon-level paths for a specific character."""
-    global STATE_DIR, SESSION_START_FILE, PROACTIVE_TIME_FILE
+    global STATE_DIR, PROACTIVE_TIME_FILE
     STATE_DIR = BASE_STATE_DIR / "characters" / character_name
-    SESSION_START_FILE = STATE_DIR / "session_start.txt"
     PROACTIVE_TIME_FILE = STATE_DIR / "next_proactive_cycle.txt"
 
 CYCLE_SECONDS = 10
@@ -166,46 +175,26 @@ def _log(msg: str) -> None:
     print(f"[{ts}] [daemon] {msg}")
 
 
-def check_auth() -> bool:
-    """Check if Claude CLI is authenticated."""
+def check_auth(backend) -> bool:
+    """Check that the configured backend is healthy."""
     try:
-        result = subprocess.run(
-            ["claude", "auth", "status"],
-            timeout=15,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            return False
-        status = json.loads(result.stdout)
-        return status.get("loggedIn", False)
-    except (
-        FileNotFoundError,
-        subprocess.TimeoutExpired,
-        json.JSONDecodeError,
-        Exception,
-    ) as e:
-        _log(f"Auth check failed: {e}")
+        return backend.health_check()
+    except Exception as e:
+        _log(f"Backend health_check failed: {e}")
         return False
 
 
-def auth_keepalive() -> bool:
-    """Send a lightweight prompt to force an OAuth token refresh."""
-    try:
-        result = subprocess.run(
-            ["claude", "-p", "ping"],
-            timeout=30,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if _is_auth_error(result):
-            return False
-        _log("Auth keepalive: token refreshed")
+def auth_keepalive(backend) -> bool:
+    """Run the backend's keepalive (Claude OAuth token refresh; no-op for openai)."""
+    if not getattr(backend, "needs_keepalive", False):
         return True
-    except (FileNotFoundError, subprocess.TimeoutExpired, Exception) as e:
-        _log(f"Auth keepalive failed: {e}")
+    try:
+        ok = backend.keepalive()
+        if ok:
+            _log("Backend keepalive: ok")
+        return ok
+    except Exception as e:
+        _log(f"Backend keepalive failed: {e}")
         return False
 
 
@@ -213,10 +202,20 @@ def parse_args():
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(description="AldricBot daemon")
     parser.add_argument(
+        "--backend",
+        default=os.environ.get("ALDRICBOT_BACKEND", "claude"),
+        choices=["claude", "anthropic", "openai"],
+        help="LLM backend. claude (default) shells out to `claude -p`; "
+             "anthropic calls the Claude API with an API key; "
+             "openai talks to any OpenAI-compatible server (e.g. LM Studio). "
+             "Also via ALDRICBOT_BACKEND.",
+    )
+    parser.add_argument(
         "--model",
         default=os.environ.get("ALDRICBOT_MODEL"),
         choices=["opus", "sonnet", "haiku"],
-        help="Claude model to use. Also settable via ALDRICBOT_MODEL env var.",
+        help="Claude model (used by the claude and anthropic backends). "
+             "Also settable via ALDRICBOT_MODEL env var.",
     )
     parser.add_argument(
         "--session-ttl",
@@ -263,6 +262,31 @@ def parse_args():
         default=None,
         help="Proactive RP cadence as MIN-MAX in minutes (default: 120-240). Also settable via ALDRICBOT_PROACTIVE_CADENCE env var.",
     )
+    parser.add_argument(
+        "--llm-url",
+        default=os.environ.get("ALDRICBOT_LLM_URL", "http://127.0.0.1:1234"),
+        help="Base URL of the OpenAI-compatible server (used with --backend=openai). "
+             "Default targets LM Studio's local-server port. Also via ALDRICBOT_LLM_URL.",
+    )
+    parser.add_argument(
+        "--llm-model",
+        default=os.environ.get("ALDRICBOT_LLM_MODEL"),
+        help="Model identifier sent to the OpenAI-compatible server (e.g. as shown in "
+             "LM Studio's loaded-model panel). Required when --backend=openai. "
+             "Also via ALDRICBOT_LLM_MODEL.",
+    )
+    parser.add_argument(
+        "--llm-ctx-size",
+        type=int,
+        default=int(os.environ.get("ALDRICBOT_LLM_CTX_SIZE", "8192")),
+        help="Context window size hint for token-budget pruning. Also via ALDRICBOT_LLM_CTX_SIZE.",
+    )
+    parser.add_argument(
+        "--llm-max-history-pairs",
+        type=int,
+        default=int(os.environ.get("ALDRICBOT_LLM_MAX_HISTORY_PAIRS", "20")),
+        help="Max user/assistant pairs to keep per guildmate. Also via ALDRICBOT_LLM_MAX_HISTORY_PAIRS.",
+    )
     return parser.parse_args()
 
 
@@ -276,20 +300,6 @@ def setup():
 def teardown():
     """Clean up lock file on exit."""
     DAEMON_LOCK.unlink(missing_ok=True)
-
-
-def _session_is_valid(ttl_hours):
-    """Check if the current conversation session is still within the TTL."""
-    try:
-        start = float(SESSION_START_FILE.read_text().strip())
-        return (time.time() - start) < ttl_hours * 3600
-    except (FileNotFoundError, ValueError, OSError):
-        return False
-
-
-def _refresh_session():
-    """Record the start of a new conversation session."""
-    SESSION_START_FILE.write_text(str(time.time()))
 
 
 def send_reload():
@@ -330,9 +340,13 @@ def do_game_cycle():
 
 
 def invoke_claude_proactive(
-    zone="", sub_zone="", model=None, session_ttl=DEFAULT_SESSION_TTL_HOURS
+    zone="", sub_zone="", model=None, session_ttl=DEFAULT_SESSION_TTL_HOURS, backend=None
 ):
-    """Spawn Claude to generate an unprompted RP message for guild chat."""
+    """Generate an unprompted RP message for guild chat via the configured backend.
+
+    Returns False on auth_error (caller should pause); True otherwise (including
+    parse failures and pool fallbacks, which are non-fatal).
+    """
     location_line = ""
     if zone:
         location_line = f"Current location: {zone}"
@@ -351,53 +365,32 @@ def invoke_claude_proactive(
         f"{calendar_line}"
         "If a seasonal event is active, you may reference it naturally.\n"
         "Keep it to 1-2 sentences. Be natural — a quiet musing, not a speech.\n"
-        "Your output MUST be ONLY a JSON array of /g chat command strings.\n"
-        'Example: ["/g The wind carries the scent of pine... '
-        'reminds me of the march to Hyjal."]'
+        'Your output MUST be ONLY a JSON object: {"commands": [/g chat command strings]}.\n'
+        'Example: {"commands": ["/g The wind carries the scent of pine... '
+        'reminds me of the march to Hyjal."]}'
     )
 
-    cmd = ["claude", "-p", "--allowedTools", "WebSearch"]
-    if model:
-        cmd.extend(["--model", model])
-    if _session_is_valid(session_ttl):
-        cmd.append("--continue")
-    else:
-        _refresh_session()
-        if PERSONA_PROMPT_PATH.exists():
-            cmd.extend(["--system-prompt-file", str(PERSONA_PROMPT_PATH)])
-    cmd.append(prompt)
-
     try:
-        result = subprocess.run(
-            cmd,
-            timeout=60,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.stderr:
-            _log(f"Proactive Claude stderr: {result.stderr}")
-        if _is_auth_error(result):
-            _log("Auth error detected during proactive Claude invocation")
-            return False
-        _log(f"Proactive Claude response: {result.stdout}")
-        parsed = _parse_json_response(result.stdout)
-        commands = None
-        if isinstance(parsed, list):
-            commands = parsed
-        elif isinstance(parsed, dict):
-            commands = parsed.get("commands", [])
-        if commands:
-            _send_commands(commands)
-            _log(f"Sent {len(commands)} proactive chat commands")
-        else:
-            _log(f"Failed to parse proactive response: {result.stdout}")
-    except FileNotFoundError:
-        _log("Error: 'claude' command not found. Is Claude Code installed?")
-    except subprocess.TimeoutExpired:
-        _log("Error: Proactive Claude response timed out after 60 seconds")
+        response = backend.invoke(prompt, conversation_key=None, allow_tools=True, timeout=60)
     except Exception as e:
-        _log(f"Error invoking proactive Claude: {e}")
+        _log(f"Error invoking proactive backend: {e}")
+        return True
+    if response.stderr:
+        _log(f"Proactive backend stderr: {response.stderr}")
+    if response.status == "auth_error":
+        _log("Auth error detected during proactive backend invocation")
+        return False
+    if response.status not in ("ok", "parse_error"):
+        _log(f"Proactive backend transient failure: {response.stderr or 'unknown'}")
+        return True
+    _log(f"Proactive backend response: {response.text}")
+    parsed = response.parsed
+    commands = parsed.get("commands", []) if isinstance(parsed, dict) else None
+    if commands:
+        _send_commands(commands)
+        _log(f"Sent {len(commands)} proactive chat commands")
+    else:
+        _log(f"Failed to parse proactive response: {response.text}")
     return True
 
 
@@ -435,14 +428,25 @@ def main():
     """Main game loop."""
     args = parse_args()
 
+    if args.backend == "anthropic" and not (args.persona and _anthropic_api_key()):
+        print("Error: --backend=anthropic requires --persona and "
+              "ALDRICBOT_ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY)", file=sys.stderr)
+        sys.exit(2)
+
+    if args.backend == "openai" and not args.llm_model:
+        print("Error: --backend=openai requires --llm-model or ALDRICBOT_LLM_MODEL", file=sys.stderr)
+        sys.exit(2)
+
     # Load persona if provided
     persona = None
+    persona_text = None
     if args.persona:
         persona = persona_mod.load_persona(args.persona)
         # --character / ALDRICBOT_CHARACTER is the single source of truth for name
         persona["name"] = args.character
-        # Render persona prompt from template
-        persona_mod.render_claude_md(persona)
+        rendered_persona = persona_mod.render_claude_md(persona)
+        if args.backend != "claude":
+            persona_text = rendered_persona
         _log(f"Persona loaded: {args.character} ({args.persona})")
 
     # Load emotes from persona (with fallback to module-level defaults)
@@ -470,7 +474,12 @@ def main():
 
     _log(f"Starting AldricBot daemon (PID {os.getpid()})")
     _log(f"Character: {args.character}")
-    _log(f"Model: {args.model or 'haiku'}")
+    _log(f"Backend: {args.backend}")
+    if args.backend in ("claude", "anthropic"):
+        _log(f"Model: {args.model or 'haiku'}")
+    else:
+        _log(f"OpenAI-compatible URL: {args.llm_url}")
+        _log(f"OpenAI-compatible model: {args.llm_model}")
     _log(f"Session TTL: {args.session_ttl}h")
     _log(f"Admin: {args.admin or '(none — admin commands disabled)'}")
     _log(f"Idle emotes: {'enabled' if idle_emotes_enabled else 'disabled'}"
@@ -493,6 +502,23 @@ def main():
     dispatcher.register(TradeHandler())
     dispatcher.load_timestamps()
 
+    # Build the configured LLM backend.
+    from aldricbot.llm.factory import get_backend as _get_backend
+    backend = _get_backend(
+        backend_name=args.backend,
+        state_dir=STATE_DIR,
+        persona_prompt_path=PERSONA_PROMPT_PATH,
+        persona_text=persona_text,
+        claude_model=args.model,
+        session_ttl_hours=args.session_ttl,
+        llm_url=args.llm_url,
+        llm_model=args.llm_model,
+        llm_ctx_size=args.llm_ctx_size,
+        llm_max_history_pairs=args.llm_max_history_pairs,
+        anthropic_api_key=_anthropic_api_key(),
+        llm_api_key=os.environ.get("ALDRICBOT_LLM_API_KEY"),
+    )
+
     cycle = 0
     next_emote_cycle = _random_emote_delay(emote_min_cycles, emote_max_cycles)
     next_proactive_cycle = _load_proactive_cycle(0, proactive_min_cycles, proactive_max_cycles)
@@ -501,11 +527,11 @@ def main():
     next_keepalive = AUTH_KEEPALIVE_INTERVAL
 
     # Verify auth at startup
-    if check_auth():
-        _log("Auth verified: logged in")
+    if check_auth(backend):
+        _log("Auth verified: backend healthy")
     else:
-        _log("WARNING: Auth check failed at startup — Claude calls will be skipped")
-        _log("Re-authenticate via SSH: claude auth login")
+        _log("WARNING: Auth/health check failed at startup — backend calls will be skipped")
+        _log(_auth_hint(args.backend, args.llm_url))
         auth_ok = False
 
     prev_gold = None
@@ -535,25 +561,28 @@ def main():
                      f"tradePartnerName={state.get('tradePartnerName')!r}, "
                      f"playerGold={current_gold}, prev_gold={prev_gold}")
 
-            # Periodic auth health check
+            # Periodic auth/health check
             if cycle >= next_auth_check:
                 was_ok = auth_ok
-                auth_ok = check_auth()
+                auth_ok = check_auth(backend)
                 next_auth_check = cycle + AUTH_CHECK_INTERVAL
                 if auth_ok and not was_ok:
-                    _log("Auth restored — resuming Claude calls")
+                    _log("Backend restored — resuming calls")
                 elif not auth_ok and was_ok:
-                    _log("WARNING: Auth expired — pausing Claude calls")
-                    _log("Re-authenticate via SSH: claude auth login")
+                    _log("WARNING: Backend unhealthy — pausing calls")
+                    _log(_auth_hint(args.backend, args.llm_url))
 
-            # Periodic token keepalive (~every 12 hours) — only needed for proactive RP
-            if proactive_rp_enabled and auth_ok and cycle >= next_keepalive:
-                if not auth_keepalive():
+            # Periodic keepalive — only relevant for backends that need it (Claude OAuth).
+            if (
+                proactive_rp_enabled
+                and auth_ok
+                and getattr(backend, "needs_keepalive", False)
+                and cycle >= next_keepalive
+            ):
+                if not auth_keepalive(backend):
                     auth_ok = False
-                    _log(
-                        "WARNING: Auth expired during keepalive — pausing Claude calls"
-                    )
-                    _log("Re-authenticate via SSH: claude auth login")
+                    _log("WARNING: Keepalive failed — pausing backend calls")
+                    _log(_auth_hint(args.backend, args.llm_url))
                 next_keepalive = cycle + AUTH_KEEPALIVE_INTERVAL
 
             # Check persistent trade-completed flag (primary detection path)
@@ -598,12 +627,14 @@ def main():
                 calendar_context=calendar_context,
                 character_name=args.character,
                 persona=persona,
+                backend=backend,
+                backend_kind=args.backend,
             )
             auth_ok, had_messages = dispatcher.dispatch(state, ctx)
 
             if not auth_ok and ctx.auth_ok != auth_ok:
-                _log("WARNING: Auth expired — pausing Claude calls")
-                _log("Re-authenticate via SSH: claude auth login")
+                _log("WARNING: Auth expired — pausing backend calls")
+                _log(_auth_hint(args.backend, args.llm_url))
 
             if had_messages:
                 # Reset idle/proactive timers — activity just happened
@@ -636,11 +667,12 @@ def main():
                         sub_zone=sub_zone,
                         model=args.model,
                         session_ttl=args.session_ttl,
+                        backend=backend,
                     )
                     if not ok:
                         auth_ok = False
-                        _log("WARNING: Auth expired — pausing Claude calls")
-                        _log("Re-authenticate via SSH: claude auth login")
+                        _log("WARNING: Auth expired — pausing backend calls")
+                        _log(_auth_hint(args.backend, args.llm_url))
                 next_emote_cycle = cycle + _random_emote_delay(emote_min_cycles, emote_max_cycles)
                 next_proactive_cycle = cycle + _random_proactive_delay(proactive_min_cycles, proactive_max_cycles)
                 _save_proactive_cycle(next_proactive_cycle)

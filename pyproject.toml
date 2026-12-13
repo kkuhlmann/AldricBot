@@ -8,6 +8,11 @@ dependencies = [
     "pynput>=1.7.6",
     "python-dotenv>=1.0",
     "pyyaml>=6.0",
+    "openai>=1.40",
+    "trafilatura>=1.10",
+    "requests>=2.31",
+    "anthropic>=1.0",
+    "ddgs>=9.16.1",
 ]
 
 [dependency-groups]
